@@ -11,6 +11,8 @@ import {
   UNIPA_PORTAL,
   UnipaError,
   permanentFailure,
+  assignmentChecks,
+  type AssignmentCheck,
   safeError,
   type ErrorCode,
   type Snapshot,
@@ -56,6 +58,7 @@ const stateSchema = z.object({
     "UPDATE_PENDING",
   ]),
   retryAt: z.number().finite().nullable(),
+  check: z.enum(assignmentChecks).optional().catch(undefined),
 });
 type State = z.infer<typeof stateSchema>;
 type Stored = Snapshot | AssignmentSnapshot;
@@ -242,8 +245,9 @@ export class UnipaService {
     const blocked =
       state && (state.retryAt === null || state.retryAt > Date.now());
     if (blocked && !update) {
-      if (snapshot) return this.result(snapshot, true, [state.code]);
-      throw new UnipaError(state.code);
+      if (snapshot)
+        return this.result(snapshot, true, [state.code], state.check);
+      throw new UnipaError(state.code, undefined, state.check);
     }
     let owners = activeOwners.get(config.kv);
     if (!owners) {
@@ -283,6 +287,7 @@ export class UnipaService {
               permanentFailure(safe.code) ? config.key + ":auth" : key,
               {
                 code: safe.code as State["code"],
+                check: safe.check,
                 retryAt: permanentFailure(safe.code)
                   ? null
                   : Date.now() +
@@ -300,8 +305,9 @@ export class UnipaService {
     try {
       return this.result(await update, false, []);
     } catch (error) {
-      if (snapshot) return this.result(snapshot, true, [safeError(error).code]);
-      throw safeError(error);
+      const safe = safeError(error);
+      if (snapshot) return this.result(snapshot, true, [safe.code], safe.check);
+      throw safe;
     } finally {
       if (pending.get(key) === update) {
         pending.delete(key);
@@ -313,9 +319,11 @@ export class UnipaService {
     snapshot: T,
     stale: boolean,
     warnings: ErrorCode[],
+    check?: AssignmentCheck,
   ) {
     return {
       ...snapshot,
+      ...(check ? { check } : {}),
       cacheExpiresAt: new Date(
         Date.parse(snapshot.fetchedAt) + freshMs,
       ).toISOString(),

@@ -68,11 +68,50 @@ const messages: Record<ErrorCode, string> = {
     "UNIPAの更新は実行中、または更新間隔の制限中です。後ほど再確認してください。",
 };
 
+export const assignmentChecks = [
+  "course.partial-response",
+  "course.switch-command",
+  "course.transition",
+  "filters.control",
+  "filters.option",
+  "form.action",
+  "form.view-state",
+  "list.body",
+  "list.header",
+  "list.rows",
+  "list.table",
+  "login.form",
+  "menu.link-command",
+  "menu.link-id",
+  "page.partial-response",
+  "portal.day-tab",
+  "portal.day-panel",
+  "portal.profile-link",
+  "portal.transition",
+  "profile.assignment-link",
+  "profile.transition",
+  "roster.after-switch",
+  "roster.container",
+  "roster.course-code-name",
+  "roster.link",
+  "roster.selected",
+  "roster.target",
+  "row.end",
+  "row.index",
+  "row.start",
+  "row.submitted-at",
+  "row.title-status",
+  "row.width",
+  "row.window-order",
+] as const;
+export type AssignmentCheck = (typeof assignmentChecks)[number];
+
 // Never propagate upstream bodies, URLs, Cookie values, or original exceptions.
 export class UnipaError extends Error {
   constructor(
     public readonly code: ErrorCode,
     public readonly retryAfterSeconds = 300,
+    public readonly check?: AssignmentCheck,
   ) {
     super(messages[code]);
     this.name = "UnipaError";

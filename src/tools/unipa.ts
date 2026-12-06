@@ -26,7 +26,11 @@ const result = async (load: () => Promise<unknown>) => {
       content: [
         {
           type: "text" as const,
-          text: JSON.stringify({ code: safe.code, message: safe.message }),
+          text: JSON.stringify({
+            code: safe.code,
+            message: safe.message,
+            check: safe.check,
+          }),
         },
       ],
     };
