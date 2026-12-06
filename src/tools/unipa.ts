@@ -79,6 +79,16 @@ export function registerUnipaTools(server: McpServer, service: UnipaService) {
       }),
   );
   server.registerTool(
+    "unipa_list_assignment_status",
+    {
+      description:
+        "UNIPAの表示学期の履修授業について、課題名・提出期間・本人の提出状況を取得します。締切は日本時間です。期間終了分を除くにはincludeClosedをfalseにします。complete、stale、warningsを確認してください。",
+      inputSchema: { includeClosed: z.boolean().default(true) },
+      annotations,
+    },
+    ({ includeClosed }) => result(() => service.listAssignments(includeClosed)),
+  );
+  server.registerTool(
     "unipa_list_schedule_changes",
     {
       description:

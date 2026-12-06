@@ -9,6 +9,7 @@ export interface HtmlElement {
   textContent: string | null;
   tagName: string;
   nodeType: number;
+  parentElement: HtmlElement | null;
   nextSibling: HtmlElement | null;
   nextElementSibling: HtmlElement | null;
   getAttribute(name: string): string | null;
@@ -107,6 +108,7 @@ export function applyPartial(
   doc: HtmlDocument,
   response: Page,
   expected: string[],
+  options?: { stateOnly?: boolean; tableRowsId?: string },
 ): HtmlDocument {
   if (!/^\s*(?:<\?xml[^>]*>\s*)?<partial-response\b/.test(response.body)) {
     const candidate = html(response.body);
@@ -131,6 +133,7 @@ export function applyPartial(
     assertAuthenticated(replacement);
     throw new UnipaError("FORMAT_CHANGED");
   }
+  let receivedRows = false;
   let changed = false,
     viewState: string | undefined;
   for (const update of updates) {
@@ -140,6 +143,18 @@ export function applyPartial(
       if (!value.trim() || (viewState !== undefined && viewState !== value))
         throw new UnipaError("FORMAT_CHANGED");
       viewState = value;
+    } else if (options?.tableRowsId && id === options.tableRowsId) {
+      const target = doc.getElementById(id + "_data");
+      const rows = update.textContent?.trim();
+      if (!target || receivedRows || !rows?.startsWith("<tr"))
+        throw new UnipaError("FORMAT_CHANGED");
+      const body = html(
+        "<table><tbody>" + rows + "</tbody></table>",
+      ).querySelector("tbody");
+      if (!body) throw new UnipaError("FORMAT_CHANGED");
+      body.setAttribute("id", id + "_data");
+      target.replaceWith(body);
+      receivedRows = true;
     } else if (expected.includes(id)) {
       if (!(update.textContent ?? "").trim()) {
         doc.getElementById(id)?.remove();
@@ -154,7 +169,11 @@ export function applyPartial(
       changed = true;
     }
   }
-  if (!changed || !viewState) throw new UnipaError("FORMAT_CHANGED");
+  if (
+    (options?.tableRowsId ? !receivedRows : !changed && !options?.stateOnly) ||
+    !viewState
+  )
+    throw new UnipaError("FORMAT_CHANGED");
   // Apply state after all HTML replacements, regardless of XML update order.
   for (const target of doc.querySelectorAll("form")) {
     const inputs = target.querySelectorAll(

@@ -68,6 +68,7 @@ beforeAll(async () => {
             { type: "ESModule", path: "tests/google-mock.js" },
             { type: "ESModule", path: "tests/unipa-mock.js" },
             { type: "ESModule", path: "tests/unipa-fixtures.js" },
+            { type: "ESModule", path: "tests/unipa-assignment-fixtures.js" },
           ],
           compatibilityDate: "2026-10-01",
         },
@@ -513,7 +514,10 @@ describe("Worker OAuth and MCP in workerd", () => {
     mcpToken = issued.access_token;
     refreshToken = issued.refresh_token;
     const tools = await call("tools/list", {});
-    expect(tools.tools).toHaveLength(8);
+    expect(tools.tools).toHaveLength(9);
+    expect(tools.tools.map((t: { name: string }) => t.name)).toContain(
+      "unipa_list_assignment_status",
+    );
     expect(
       tools.tools.every(
         (t: { annotations: { readOnlyHint: boolean } }) =>
@@ -559,6 +563,21 @@ describe("Worker OAuth and MCP in workerd", () => {
       arguments: {},
     });
     expect(JSON.parse(changes.content[0].text).changes).toHaveLength(2);
+    const assignmentResult = await call("tools/call", {
+      name: "unipa_list_assignment_status",
+      arguments: {},
+    });
+    expect(assignmentResult.isError).not.toBe(true);
+    expect(JSON.parse(assignmentResult.content[0].text)).toMatchObject({
+      complete: true,
+      stale: false,
+      totalCount: 2,
+      unsubmittedCount: 1,
+      assignments: [
+        { submitted: false, windowEnd: "2025-12-08T19:00:00+09:00" },
+        { submitted: true, submittedAt: "2025-12-06T11:06:00+09:00" },
+      ],
+    });
     const ownCache = await mf.getKVNamespace(
       "UNIPA_SNAPSHOTS",
       "unipa-enabled",
