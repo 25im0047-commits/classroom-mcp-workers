@@ -165,24 +165,46 @@ async function switchCourse(
   s: Screen,
   anchor: HtmlElement,
 ) {
-  const id = anchor.getAttribute("id") ?? "",
-    helper = anchor.nextElementSibling,
-    submit = helper?.nextElementSibling;
+  const id = anchor.getAttribute("id") ?? "";
+  const helper = anchor.nextElementSibling;
   const meta =
     /^PrimeFaces\.ab\(\{s:"([^"]+)",g:false,onco:function\(xhr,status,args\)\{\$\('\.(jy_[\w-]+)'\)\.click\(\);;\}\}\);return false;$/.exec(
       anchor.getAttribute("onclick") ?? "",
     );
-  const name = submit?.getAttribute("name");
   if (
     !/^funcLeftForm:(?:j_idt\d+:\d+:){2}j_idt\d+$/.test(id) ||
-    meta?.[1] !== id ||
+    meta?.[1] !== id
+  )
+    return unexpected("course.switch-link");
+  if (
     !helper ||
-    !submit ||
-    !name ||
     helper.tagName !== "BUTTON" ||
     helper.getAttribute("type") !== "button" ||
     !helper.getAttribute("class")?.split(/\s+/).includes(meta[2]!) ||
-    helper.getAttribute("onclick") !== "confirmIfModified($(this).next());;" ||
+    helper.getAttribute("onclick") !== "confirmIfModified($(this).next());;"
+  )
+    return unexpected("course.switch-helper");
+
+  // PrimeFaces removes this widget initializer from the live DOM.
+  // The HTTP collector sees it between the two buttons in the same row.
+  let submit = helper.nextElementSibling;
+  if (submit?.tagName === "SCRIPT") {
+    const helperId = helper.getAttribute("id");
+    if (
+      !helperId ||
+      submit.getAttribute("id") !== helperId + "_s" ||
+      submit.getAttribute("type") !== "text/javascript" ||
+      submit.hasAttribute("src")
+    )
+      return unexpected("course.switch-widget");
+    submit = submit.nextElementSibling;
+  }
+  const name = submit?.getAttribute("name");
+  if (
+    !submit ||
+    !name ||
+    submit.hasAttribute("formaction") ||
+    submit.hasAttribute("form") ||
     submit.tagName !== "BUTTON" ||
     submit.getAttribute("type") !== "submit" ||
     submit.getAttribute("onclick") ||
@@ -191,7 +213,7 @@ async function switchCourse(
     !/^j_idt\d+$/.test(name.split(":").at(-1) ?? "") ||
     name.slice(0, name.lastIndexOf(":")) !== id.slice(0, id.lastIndexOf(":"))
   )
-    return unexpected("course.switch-command");
+    return unexpected("course.switch-button");
   const partial = navigationForm(s, "funcLeftForm", list);
   partial.fields.set("javax.faces.partial.ajax", "true");
   partial.fields.set("javax.faces.source", id);

@@ -70,7 +70,11 @@ const messages: Record<ErrorCode, string> = {
 
 export const assignmentChecks = [
   "course.partial-response",
-  "course.switch-command",
+  "course.switch-command", // Retained for cached failures from previous deployments.
+  "course.switch-link",
+  "course.switch-helper",
+  "course.switch-widget",
+  "course.switch-button",
   "course.transition",
   "filters.control",
   "filters.option",

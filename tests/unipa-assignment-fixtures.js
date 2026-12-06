@@ -27,7 +27,7 @@ export const listEntry = menuLink(
 
 function course(code, active, n) {
   const base = `funcLeftForm:j_idt10:${n}:j_idt22:0:j_idt`;
-  return `<div class="classList"><div class="${active ? "targetClass" : ""}"><a id="${base}23" onclick="PrimeFaces.ab({s:&quot;${base}23&quot;,g:false,onco:function(xhr,status,args){$('.jy_14${code}').click();;}});return false;">科目${n}</a><button type="button" class="dispNone jy_14${code}" onclick="confirmIfModified($(this).next());;"></button><button type="submit" name="${base}25" id="${base}25" class="dispNone">非表示</button>(${code})</div></div>`;
+  return `<div class="classList"><div class="${active ? "targetClass" : ""}"><a id="${base}23" onclick="PrimeFaces.ab({s:&quot;${base}23&quot;,g:false,onco:function(xhr,status,args){$('.jy_14${code}').click();;}});return false;">科目${n}</a><button id="${base}24" type="button" class="dispNone jy_14${code}" onclick="confirmIfModified($(this).next());;"></button><script id="${base}24_s" type="text/javascript">PrimeFaces.cw("CommandButton","fixture",{id:"${base}24"});</script><button type="submit" name="${base}25" id="${base}25" class="dispNone">非表示</button><script id="${base}25_s" type="text/javascript">PrimeFaces.cw("CommandButton","fixture",{id:"${base}25"});</script><button type="submit" onclick="FORBIDDEN_SYLLABUS">シラバス</button>(${code})</div></div>`;
 }
 export const tableId = "funcForm:gakKdiTstList";
 export const headers = [
