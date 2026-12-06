@@ -1,4 +1,11 @@
 import {
+  profileEntry,
+  listEntry,
+  assignmentPage,
+  zeroRow,
+  paths,
+} from "./unipa-assignment-fixtures.js";
+import {
   loginHtml,
   portalHtml,
   boardHtml,
@@ -35,7 +42,7 @@ export async function mockUnipa(request) {
     fields.get("javax.faces.ViewState") === "synthetic-login-state" &&
     cookie.includes("synthetic-anonymous")
   )
-    return reply(portalHtml, true);
+    return reply(portalHtml.replace("</body>", profileEntry + "</body>"), true);
   if (!cookie.includes("JSESSIONID=synthetic-auth")) return reply(loginHtml);
   if (
     path === "/uprx/up/bs/bsa001/Bsa00101.xhtml" &&
@@ -71,5 +78,28 @@ export async function mockUnipa(request) {
         true,
       );
   }
+  if (
+    path === paths.portal &&
+    fields.get("rx.sync.source") === "funcForm:j_idt21"
+  )
+    return reply(listEntry, true);
+  if (
+    path === paths.profile &&
+    fields.get("rx.sync.source") === "funcForm:j_idt41:0:j_idt42"
+  )
+    return reply(assignmentPage(), true);
+  if (
+    path === paths.list &&
+    fields.get("javax.faces.source") ===
+      "funcLeftForm:j_idt10:1:j_idt22:0:j_idt23"
+  )
+    return reply(partial([]), true);
+  if (
+    path === paths.list &&
+    fields.get("rx.sync.source") ===
+      "funcLeftForm:j_idt10:1:j_idt22:0:j_idt25" &&
+    fields.get("javax.faces.ViewState") === "synthetic-updated-state"
+  )
+    return reply(assignmentPage(1, 0, zeroRow), true);
   return new Response("Unexpected test request", { status: 500 });
 }

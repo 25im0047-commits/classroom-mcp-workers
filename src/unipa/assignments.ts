@@ -1,0 +1,317 @@
+import {
+  applyPartial,
+  assertAuthenticated,
+  form,
+  html,
+  text,
+  type HtmlDocument,
+  type HtmlElement,
+} from "./jsf";
+import { loginToPortal } from "./login";
+import { UnipaSession, type Page, type Transport } from "./session";
+import {
+  countOnScreen,
+  parseAssignmentRows,
+  tableId,
+  unexpected,
+  type AssignmentSnapshot,
+} from "./assignment-parser";
+
+const portal = "/uprx/up/bs/bsa001/Bsa00101.xhtml";
+const profile = "/uprx/up/jg/jga001/Jga00101.xhtml";
+const list = "/uprx/up/jg/jga005/Jga00501.xhtml";
+const postPaths = new Set([
+  "/uprx/",
+  "/uprx/up/pk/pky001/Pky00101.xhtml",
+  portal,
+  profile,
+  list,
+]);
+type Screen = { doc: HtmlDocument; page: Page };
+function screen(page: Page): Screen {
+  const doc = html(page.body);
+  assertAuthenticated(doc);
+  return { doc, page };
+}
+
+function navigationForm(s: Screen, id: string, path: string) {
+  const state = form(s.doc, id, s.page.url);
+  if (new URL(state.action).pathname !== path) return unexpected();
+  for (const k of [...state.fields.keys()]) {
+    if (
+      k !== id &&
+      ![
+        "rx-token",
+        "rx-loginKey",
+        "rx-deviceKbn",
+        "rx-loginType",
+        "javax.faces.ViewState",
+      ].includes(k) &&
+      !(
+        id === "funcLeftForm" && /^funcLeftForm:yobiPanel\d+_collapsed$/.test(k)
+      )
+    )
+      state.fields.delete(k);
+  }
+  return state;
+}
+
+async function openLink(
+  session: UnipaSession,
+  s: Screen,
+  path: string,
+  match: (a: HtmlElement) => boolean,
+) {
+  const { action, fields } = navigationForm(s, "funcForm", path);
+  const links = Array.from(s.doc.querySelectorAll("#funcForm a")).filter(match);
+  if (links.length !== 1) return unexpected();
+  const a = links[0]!,
+    id = a.getAttribute("id");
+  if (!id || !/^funcForm:(?:j_idt\d+|\d+)(?::(?:j_idt\d+|\d+))*$/.test(id))
+    return unexpected();
+  const handler = a.getAttribute("onclick")?.replace(/\s+/g, "");
+  if (
+    handler !==
+    `syncTransition(this);;PrimeFaces.addSubmitParam('funcForm',{'${id}':'${id}'}).submit('funcForm');returnfalse;`
+  )
+    return unexpected();
+  fields.set("rx.sync.source", id);
+  fields.set(id, id);
+  return screen(await session.request(action, fields));
+}
+
+function roster(doc: HtmlDocument) {
+  const entries = Array.from(
+    doc.querySelectorAll("#funcLeftForm .classList"),
+  ).map((group) => {
+    const anchors = group.querySelectorAll("a");
+    if (anchors.length !== 1) return unexpected();
+    const anchor = anchors[0]!,
+      box = anchor.parentElement ?? unexpected();
+    const codes = [...text(box).matchAll(/\(([A-Za-z0-9_-]+)\)/g)];
+    const name = text(anchor);
+    const code = codes.at(-1)?.[1];
+    if (!code || !name || name.length > 256) return unexpected();
+    return {
+      code,
+      name,
+      anchor,
+      selected: (box.getAttribute("class") ?? "")
+        .split(/\s+/)
+        .includes("targetClass"),
+    };
+  });
+  if (new Set(entries.filter((e) => e.selected).map((e) => e.code)).size !== 1)
+    return unexpected();
+  return entries;
+}
+
+function stateWrappers(doc: HtmlDocument) {
+  return ["funcForm", "funcLeftForm"].flatMap((id) => {
+    const p = doc
+      .getElementById(id)
+      ?.querySelector('input[name="rx-token"]')
+      ?.parentElement?.getAttribute("id");
+    return p?.startsWith(id + ":") ? [p] : [];
+  });
+}
+
+async function switchCourse(
+  session: UnipaSession,
+  s: Screen,
+  anchor: HtmlElement,
+) {
+  const id = anchor.getAttribute("id") ?? "",
+    helper = anchor.nextElementSibling,
+    submit = helper?.nextElementSibling;
+  const meta =
+    /^PrimeFaces\.ab\(\{s:"([^"]+)",g:false,onco:function\(xhr,status,args\)\{\$\('\.(jy_[\w-]+)'\)\.click\(\);;\}\}\);return false;$/.exec(
+      anchor.getAttribute("onclick") ?? "",
+    );
+  const name = submit?.getAttribute("name");
+  if (
+    !/^funcLeftForm:(?:j_idt\d+:\d+:){2}j_idt\d+$/.test(id) ||
+    meta?.[1] !== id ||
+    !helper ||
+    !submit ||
+    !name ||
+    helper.tagName !== "BUTTON" ||
+    helper.getAttribute("type") !== "button" ||
+    !helper.getAttribute("class")?.split(/\s+/).includes(meta[2]!) ||
+    helper.getAttribute("onclick") !== "confirmIfModified($(this).next());;" ||
+    submit.tagName !== "BUTTON" ||
+    submit.getAttribute("type") !== "submit" ||
+    submit.getAttribute("onclick") ||
+    !submit.getAttribute("class")?.split(/\s+/).includes("dispNone") ||
+    submit.getAttribute("id") !== name ||
+    !/^j_idt\d+$/.test(name.split(":").at(-1) ?? "") ||
+    name.slice(0, name.lastIndexOf(":")) !== id.slice(0, id.lastIndexOf(":"))
+  )
+    return unexpected();
+  const partial = navigationForm(s, "funcLeftForm", list);
+  partial.fields.set("javax.faces.partial.ajax", "true");
+  partial.fields.set("javax.faces.source", id);
+  partial.fields.set("javax.faces.partial.execute", "@all");
+  partial.fields.set(id, id);
+  const response = await session.request(partial.action, partial.fields, true);
+  applyPartial(s.doc, response, stateWrappers(s.doc), { stateOnly: true });
+  const nav = navigationForm(s, "funcLeftForm", list);
+  nav.fields.set(name, "");
+  nav.fields.set("rx.sync.source", name);
+  return screen(await session.request(nav.action, nav.fields));
+}
+
+async function nextRows(
+  session: UnipaSession,
+  s: Screen,
+  first: number,
+  size: number,
+) {
+  const { fields, action } = navigationForm(s, "funcForm", list);
+  for (const [k, v] of Object.entries({
+    "javax.faces.partial.ajax": "true",
+    "javax.faces.source": tableId,
+    "javax.faces.partial.execute": tableId,
+    "javax.faces.partial.render": tableId,
+    "javax.faces.behavior.event": "page",
+    "javax.faces.partial.event": "page",
+    [tableId + "_pagination"]: "true",
+    [tableId + "_first"]: String(first),
+    [tableId + "_rows"]: String(size),
+    [tableId + "_encodeFeature"]: "true",
+  }))
+    fields.set(k, v);
+  applyPartial(
+    s.doc,
+    await session.request(action, fields, true),
+    stateWrappers(s.doc),
+    { tableRowsId: tableId },
+  );
+}
+
+function defaultFilters(doc: HtmlDocument) {
+  const filter = (name: string) =>
+    doc.getElementById("funcForm:" + name) ?? unexpected();
+  for (const name of ["kdiGrpSerch_input", "uketsukeJokyoCd_input"]) {
+    const sel = filter(name);
+    if (
+      text(
+        sel.querySelector("option[selected]") ??
+          sel.querySelector("option") ??
+          unexpected(),
+      ) !== "すべて対象"
+    )
+      return false;
+  }
+  return (
+    !filter("kdiNameSerch").getAttribute("value") &&
+    [
+      "tstNo",
+      "tstOk",
+      "gakKknnZmNo",
+      "gakKknnZmOk",
+      "inCorsFlg",
+      "outCorsFlg",
+    ].every((n) => !filter(n + "_input").hasAttribute("checked"))
+  );
+}
+
+export async function collectAssignments(
+  credentials: { userId: string; password: string },
+  signal?: AbortSignal,
+  transport?: Transport,
+): Promise<AssignmentSnapshot> {
+  const session = new UnipaSession(signal, transport, postPaths);
+  let s = await loginToPortal(session, credentials);
+  s = await openLink(
+    session,
+    s,
+    portal,
+    (a) =>
+      a.getAttribute("title") === "クラスプロファイルトップ画面を表示します。",
+  );
+  s = await openLink(
+    session,
+    s,
+    profile,
+    (a) =>
+      text(a.querySelector("span.inlineBlock") ?? a) === "課題提出" &&
+      text(a.querySelector(".menuEng") ?? a) === "Task submission",
+  );
+  const courses = roster(s.doc);
+  const active = courses.find((c) => c.selected)!;
+  const keys = new Set([active.code, ...courses.map((c) => c.code)]);
+  const assignments: AssignmentSnapshot["assignments"] = [];
+  const occurrences = new Map<string, number>();
+  let complete = true;
+  let visited = 0;
+  for (const code of keys) {
+    const candidates = roster(s.doc);
+    const target = candidates.find((c) => c.code === code) ?? unexpected();
+    if (!candidates.some((c) => c.selected && c.code === code)) {
+      if (session.remainingRequests < 2) {
+        complete = false;
+        break;
+      }
+      s = await switchCourse(session, s, target.anchor);
+    }
+    const updated = roster(s.doc);
+    const current = updated.find((c) => c.selected)!;
+    if (
+      current.code !== code ||
+      new Set(updated.map((c) => c.code)).size !== keys.size ||
+      !updated.every((c) => keys.has(c.code))
+    )
+      return unexpected();
+    navigationForm(s, "funcForm", list);
+    if (!defaultFilters(s.doc)) complete = false;
+    const count = countOnScreen(s.doc);
+    let seen = 0;
+    do {
+      const parsed = await parseAssignmentRows(
+        s.doc,
+        current,
+        seen,
+        occurrences,
+      );
+      if (!parsed.complete) complete = false;
+      const room = 1000 - assignments.length;
+      if (parsed.assignments.length > room) complete = false;
+      assignments.push(...parsed.assignments.slice(0, room));
+      seen += parsed.rowCount;
+      if (assignments.length >= 1000) break;
+      if (
+        !count ||
+        seen >= count.total ||
+        count.pages <= 1 ||
+        !parsed.rowCount ||
+        !session.remainingRequests
+      )
+        break;
+      const sizes = s.doc
+        .getElementById(tableId + "_rppDD")
+        ?.querySelectorAll("option");
+      const size = Number(
+        Array.from(sizes ?? [])
+          .find((o) => o.hasAttribute("selected"))
+          ?.getAttribute("value") ?? sizes?.[0]?.getAttribute("value"),
+      );
+      if (
+        ![25, 50, 100, 150, 200, 250].includes(size) ||
+        parsed.rowCount !== size
+      )
+        break;
+      await nextRows(session, s, seen, size);
+    } while (true);
+    visited++;
+    if (!count || seen !== count.total) complete = false;
+    if (assignments.length >= 1000) break;
+  }
+  return {
+    schemaVersion: 1,
+    fetchedAt: new Date().toISOString(),
+    complete: complete && visited === keys.size,
+    assignments,
+    totalCount: assignments.length,
+  };
+}

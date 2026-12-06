@@ -60,7 +60,7 @@ export function consentPage(
 <p>認証情報の返送先: <strong>${escapeHtml(details.redirectHost)}</strong></p>
 ${details.redirectIsLoopback ? "<p>コンピューター内のアプリに接続権限を渡します。自分で開始した接続であることを確認してください。</p>" : ""}
 <p>許可する権限: ${MCP_SCOPE}（授業、公開済み課題、添付資料へのリンク、自分の提出状況の読み取り）</p>
-${unipa ? `<p>追加で許可する権限: ${UNIPA_SCOPE}（本人用UNIPA通知の読み取り）。接続先アプリはUNIPAの掲示一覧（件名・カテゴリ・差出人・掲示日・未読状態）と、件名由来の休講・教室変更候補を読み取れます。本文と出席情報は取得しません。通知一覧は本人のWorkerに最大24時間保存します。</p>` : ""}
+${unipa ? `<p>追加で許可する権限: ${UNIPA_SCOPE}（本人用UNIPA通知・課題提出状況の読み取り）。接続先アプリはUNIPAの掲示一覧（件名・カテゴリ・差出人・掲示日・未読状態）、件名由来の休講・教室変更候補、履修授業の課題名・提出期間・提出状況・提出日時を読み取れます。掲示本文・提出物の中身・出席情報は取得しません。取得した一覧は本人のWorkerに最大24時間保存します。</p>` : ""}
 <p>次の画面でGoogleアカウントを選択し、読み取り権限を許可します。接続の継続にはGoogleのオフラインアクセスを使用します。</p>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}">
 <button name="decision" value="approve">許可してGoogleへ</button> <button name="decision" value="deny">拒否</button></form>

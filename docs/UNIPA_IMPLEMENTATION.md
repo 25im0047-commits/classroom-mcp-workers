@@ -1,6 +1,6 @@
 # UNIPA通知Adapterの実装
 
-更新日：2026-10-07（Asia/Tokyo）。学生ごとに本人のCloudflareへデプロイする方式。
+更新日：2026-12-06（Asia/Tokyo）。学生ごとに本人のCloudflareへデプロイする方式。
 
 通知Adapterと3ツールは実装・公開済みで、`971807d`のGitHub CIとWorkers Buildsは成功した。2026-10-06の本番確認時点の作者環境ではUNIPAが未設定のため、その記録に実資格情報による取得成功は含まない。[導入手順](personal-deployment.md#任意iuのunipa通知を追加する)と[レビュー・公開確認](UNIPA_REVIEW_2026-10-06.md)を参照。
 
@@ -18,7 +18,7 @@ MCPの入口はGoogle認証とトークン更新を共用するため、Google�
 
 独立したサーバーへ移す場合は`src/unipa/`と`registerUnipaTools()`を移し、本人を認証する入口を用意する。現在は`classroom:read`を持つ既存接続へUNIPAを自動追加せず、再接続の同意画面で追加権限`unipa:read`を付与する。Google側の要求スコープは変わらない。
 
-追加同意の表示とツール登録の候補は、いずれかのUNIPA Secretの存在で決まる。取得・キャッシュ参照は別途、本人メール1件・両Secret・専用KV・revisionを検証する。同意画面に示した権限は暗号化されたトランザクションへ固定し、承認POST時に再計算して増やさない。旧接続は5ツール、追加同意済み接続は8ツールとなる。
+追加同意の表示とツール登録の候補は、いずれかのUNIPA Secretの存在で決まる。取得・キャッシュ参照は別途、本人メール1件・両Secret・専用KV・revisionを検証する。同意画面に示した権限は暗号化されたトランザクションへ固定し、承認POST時に再計算して増やさない。旧接続は5ツール、追加同意済み接続は9ツールとなる。
 
 ```text
 src/unipa/config.ts    所有者1件・Secrets・専用KVの確認
@@ -28,7 +28,7 @@ src/unipa/notices.ts   通常ログイン→掲示板→全表示→全件数照
 src/unipa/changes.ts   件名由来の授業変更候補
 src/unipa/snapshot.ts  成功キャッシュ・停止状態・同時更新の集約
 src/unipa/types.ts     UNIPAだけの設定・本人情報・通知モデル
-src/tools/unipa.ts     3ツール・ローカルフィルター・ページ分割
+src/tools/unipa.ts     4ツール・ローカルフィルター・ページ分割
 ```
 
 ## 認証と一覧取得
@@ -51,11 +51,12 @@ JSF XMLの更新順に依存しないよう、HTML置換を終えてから最新
 
 ツールの引数は次のとおり。絞り込みとページ分割は完全なsnapshotに対してローカルで行う。
 
-| ツール                        | 引数と結果                                                                                                                 |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `unipa_connection_status`     | 引数なし。保存済み状態を返すだけで、ログインは試みない。`authenticated`は`null`                                            |
-| `unipa_list_announcements`    | `offset`、`limit`、`query`、`unreadOnly`。`query`は件名・カテゴリ・差出人の部分一致。`filteredCount`は絞り込み後の件数     |
-| `unipa_list_schedule_changes` | `offset`、`limit`、`kind`（`cancellation`／`room_change`）。`candidateCount`と`TITLE_ONLY_CHECK_OFFICIAL_PORTAL`警告を返す |
+| ツール                         | 引数と結果                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `unipa_connection_status`      | 引数なし。保存済み状態を返すだけで、ログインは試みない。`authenticated`は`null`                                            |
+| `unipa_list_announcements`     | `offset`、`limit`、`query`、`unreadOnly`。`query`は件名・カテゴリ・差出人の部分一致。`filteredCount`は絞り込み後の件数     |
+| `unipa_list_assignment_status` | `includeClosed` は既定でtrue。表示学期の課題名、期間、提出状態・日時                                                       |
+| `unipa_list_schedule_changes`  | `offset`、`limit`、`kind`（`cancellation`／`room_change`）。`candidateCount`と`TITLE_ONLY_CHECK_OFFICIAL_PORTAL`警告を返す |
 
 `offset`は0～1000、`limit`は1～100（既定50）。`nextOffset`が`null`になるまで同じフィルターで取得する。`totalCount`は元の掲示総件数で、表示ページの行数ではない。日付フィルターは実装していない。休講と教室変更の両方を含む1件の掲示は2種類の候補となるため、候補数を掲示件数と同一視しない。
 
@@ -76,3 +77,11 @@ JSF XMLの更新順に依存しないよう、HTML置換を終えてから最新
 同一isolateの同時呼び出しは集約し、KVに120秒の更新中状態を残す。ただしKVは分散ロックではないため、複数isolateの競合と、認証停止状態が他拠点へ反映されるまでの遅延は残る。初期PoCは直列利用を前提とし、実測で必要ならDurable Objectへ取得の直列化だけを移す。Cookieの永続保存はこの実装には含めない。
 
 本学の内部APIは調査した入口でライセンス拒否だったため採用していない。この結果はすべてのUNIPA製品・大学でAPIが使えないことを意味しない。将来正式なAPIが利用可能になれば、同じ通知モデルを保ってHTTP/JSF collectorを置き換えられる。
+
+## 課題提出状況
+
+`assignments.ts` は掲示と共通のログインを一度行い、クラスプロファイルから Jga005 の一覧を開く。画面にある授業コードで同じ授業の複数時限をまとめ、選択中の授業名と件数を照合する。取得対象は現在表示される学期。授業選択・ページ送りのPOSTは確認済みのフォーム、部品、操作種別に限定する。タイトルの詳細リンク、提出物、回答フォームは辿らない。[実画面の調査記録](UNIPA_ASSIGNMENT_INVESTIGATION_2026-12-06.md)
+
+`assignment-parser.ts` は列名で読み、未提出欄の○と提出日時を照合する。不明・矛盾行は件数から除外し、`complete: false` と `INCOMPLETE_LIST` を返す。表構造の変更は既存の `FORMAT_CHANGED` を使う。日付のみの期限は日本の暦日で比較する。IDは授業コード・授業名・課題名・期間のハッシュと同一内容の出現順から作る。提出状態・日時の更新だけでは変わらない。
+
+課題のスナップショットは既存の所有者・認証revisionキーの `:assignments` 配下に保存する。15分以内の再呼び出しと期間フィルターは同じ結果を使う。保持は最大24時間。認証停止は掲示と共通で、新しいログインの前に確認する。総数不一致・ページや授業の取り残しは不完全として扱う。完全な前回結果がある場合はそれを保持し、今回照合できなかったことを `stale: true`、`complete: false`、警告で伝える。接続状態の最終成功日時は従来どおり掲示の取得時刻を示す。

@@ -1,4 +1,10 @@
 import { z } from "zod";
+import { collectAssignments } from "./assignments";
+import {
+  assignmentSnapshotSchema,
+  isClosed,
+  type AssignmentSnapshot,
+} from "./assignment-parser";
 import { unipaConfig } from "./config";
 import { collectNotices, digest } from "./notices";
 import {
@@ -52,7 +58,18 @@ const stateSchema = z.object({
   retryAt: z.number().finite().nullable(),
 });
 type State = z.infer<typeof stateSchema>;
-const inFlight = new WeakMap<object, Map<string, Promise<Snapshot>>>();
+type Stored = Snapshot | AssignmentSnapshot;
+const noticesInFlight = new WeakMap<object, Map<string, Promise<Snapshot>>>();
+const assignmentsInFlight = new WeakMap<
+  object,
+  Map<string, Promise<AssignmentSnapshot>>
+>();
+const activeOwners = new WeakMap<object, Set<string>>();
+type Collector<T extends Stored> = (
+  config: { userId: string; password: string },
+  signal?: AbortSignal,
+  transport?: Transport,
+) => Promise<T>;
 
 export class UnipaService {
   constructor(
@@ -68,14 +85,23 @@ export class UnipaService {
     const key = `unipa:v1:${await digest(JSON.stringify([config.ownerId, config.userId, config.revision]))}`;
     return { ...config, key };
   }
-  private async read(kv: KVNamespace, key: string) {
+  private async read<T extends Stored>(
+    kv: KVNamespace,
+    key: string,
+    schema: z.ZodType<T>,
+    ownerKey: string,
+  ) {
     try {
-      const [raw, state, lease] = await Promise.all([
+      const [raw, state, lease, ownerState, authState] = await Promise.all([
         kv.get(key, "json"),
         kv.get(`${key}:state`, "json"),
         kv.get(`${key}:lease`, "json"),
+        key === ownerKey ? null : kv.get(`${ownerKey}:state`, "json"),
+        kv.get(`${ownerKey}:auth:state`, "json"),
       ]);
-      const snapshot = snapshotSchema.safeParse(raw);
+      const snapshot = schema.safeParse(raw);
+      const authStop = stateSchema.safeParse(authState);
+      const ownerFailure = stateSchema.safeParse(ownerState);
       const failure = stateSchema.safeParse(state);
       const pending = stateSchema.safeParse(lease);
       // Application expiry also applies when a KV implementation returns expired data.
@@ -87,17 +113,25 @@ export class UnipaService {
           snapshot.success &&
           Date.now() - Date.parse(snapshot.data.fetchedAt) < ttl * 1000 &&
           Date.parse(snapshot.data.fetchedAt) <= Date.now()
-            ? (snapshot.data as Snapshot)
+            ? snapshot.data
             : undefined,
-        state: activeFailure
-          ? failure.data
-          : pending.success &&
-              pending.data.retryAt !== null &&
-              pending.data.retryAt > Date.now()
-            ? pending.data
-            : failure.success
-              ? failure.data
-              : undefined,
+        state:
+          authStop.success && permanentFailure(authStop.data.code)
+            ? authStop.data
+            : ownerFailure.success &&
+                (permanentFailure(ownerFailure.data.code) ||
+                  (ownerFailure.data.code === "RATE_LIMITED" &&
+                    (ownerFailure.data.retryAt ?? 0) > Date.now()))
+              ? ownerFailure.data
+              : activeFailure
+                ? failure.data
+                : pending.success &&
+                    pending.data.retryAt !== null &&
+                    pending.data.retryAt > Date.now()
+                  ? pending.data
+                  : failure.success
+                    ? failure.data
+                    : undefined,
       };
     } catch {
       throw new UnipaError("CACHE_UNAVAILABLE");
@@ -131,7 +165,7 @@ export class UnipaService {
   async status() {
     try {
       const { kv, key } = await this.storage();
-      const { snapshot, state } = await this.read(kv, key);
+      const { snapshot, state } = await this.read(kv, key, snapshotSchema, key);
       return {
         enabled: true,
         configured: true,
@@ -160,8 +194,43 @@ export class UnipaService {
   }
 
   async list() {
+    return this.cached("", snapshotSchema, collectNotices, noticesInFlight);
+  }
+
+  async listAssignments(includeClosed = true) {
+    const data = await this.cached(
+      ":assignments",
+      assignmentSnapshotSchema,
+      collectAssignments,
+      assignmentsInFlight,
+    );
+    const now = Date.now();
+    const assignments = data.assignments.filter(
+      (a) => includeClosed || !isClosed(a.windowEnd, now),
+    );
+    return {
+      ...data,
+      complete: data.complete && !data.warnings.includes("INCOMPLETE_LIST"),
+      assignments,
+      totalCount: assignments.length,
+      unsubmittedCount: assignments.filter((a) => !a.submitted).length,
+    };
+  }
+
+  private async cached<T extends Stored>(
+    suffix: string,
+    schema: z.ZodType<T>,
+    collector: Collector<T>,
+    inFlight: WeakMap<object, Map<string, Promise<T>>>,
+  ) {
     const config = await this.storage();
-    const { snapshot, state } = await this.read(config.kv, config.key);
+    const key = config.key + suffix;
+    const { snapshot, state } = await this.read(
+      config.kv,
+      key,
+      schema,
+      config.key,
+    );
     if (snapshot && Date.now() - Date.parse(snapshot.fetchedAt) < freshMs)
       return this.result(snapshot, false, []);
     let pending = inFlight.get(config.kv);
@@ -169,31 +238,39 @@ export class UnipaService {
       pending = new Map();
       inFlight.set(config.kv, pending);
     }
-    let update = pending.get(config.key);
+    let update = pending.get(key);
     const blocked =
       state && (state.retryAt === null || state.retryAt > Date.now());
     if (blocked && !update) {
       if (snapshot) return this.result(snapshot, true, [state.code]);
       throw new UnipaError(state.code);
     }
+    let owners = activeOwners.get(config.kv);
+    if (!owners) {
+      owners = new Set();
+      activeOwners.set(config.kv, owners);
+    }
+    if (!update && owners.has(config.key)) {
+      if (snapshot) return this.result(snapshot, true, ["UPDATE_PENDING"]);
+      throw new UnipaError("UPDATE_PENDING");
+    }
     if (!update) {
+      owners.add(config.key);
       update = (async () => {
         // KV is not a distributed lock. This lease limits ordinary duplicate refreshes.
-        await this.writeState(config.kv, config.key, {
+        await this.writeState(config.kv, key, {
           code: "UPDATE_PENDING",
           retryAt: Date.now() + 120_000,
         });
         try {
-          const result = await collectNotices(
-            config,
-            this.signal,
-            this.transport,
-          );
+          const result = await collector(config, this.signal, this.transport);
+          if (snapshot?.complete && !result.complete)
+            throw new UnipaError("INCOMPLETE_LIST");
           try {
-            await config.kv.put(config.key, JSON.stringify(result), {
+            await config.kv.put(key, JSON.stringify(result), {
               expirationTtl: ttl,
             });
-            await config.kv.delete(`${config.key}:state`);
+            await config.kv.delete(`${key}:state`);
           } catch {
             throw new UnipaError("CACHE_UNAVAILABLE");
           }
@@ -201,16 +278,24 @@ export class UnipaService {
         } catch (error) {
           const safe = safeError(error);
           if (safe.code !== "CACHE_UNAVAILABLE")
-            await this.writeState(config.kv, config.key, {
-              code: safe.code as State["code"],
-              retryAt: permanentFailure(safe.code)
-                ? null
-                : Date.now() + safe.retryAfterSeconds * 1000,
-            });
+            await this.writeState(
+              config.kv,
+              permanentFailure(safe.code) ? config.key + ":auth" : key,
+              {
+                code: safe.code as State["code"],
+                retryAt: permanentFailure(safe.code)
+                  ? null
+                  : Date.now() +
+                    Math.max(
+                      suffix ? freshMs : 0,
+                      safe.retryAfterSeconds * 1000,
+                    ),
+              },
+            );
           throw safe;
         }
       })();
-      pending.set(config.key, update);
+      pending.set(key, update);
     }
     try {
       return this.result(await update, false, []);
@@ -218,17 +303,26 @@ export class UnipaService {
       if (snapshot) return this.result(snapshot, true, [safeError(error).code]);
       throw safeError(error);
     } finally {
-      if (pending.get(config.key) === update) pending.delete(config.key);
+      if (pending.get(key) === update) {
+        pending.delete(key);
+        owners.delete(config.key);
+      }
     }
   }
-  private result(snapshot: Snapshot, stale: boolean, warnings: ErrorCode[]) {
+  private result<T extends Stored>(
+    snapshot: T,
+    stale: boolean,
+    warnings: ErrorCode[],
+  ) {
     return {
       ...snapshot,
       cacheExpiresAt: new Date(
         Date.parse(snapshot.fetchedAt) + freshMs,
       ).toISOString(),
       stale,
-      warnings,
+      warnings: snapshot.complete
+        ? warnings
+        : [...new Set<ErrorCode>([...warnings, "INCOMPLETE_LIST"])],
       officialUrl: UNIPA_PORTAL,
     };
   }

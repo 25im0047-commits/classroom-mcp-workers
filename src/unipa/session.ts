@@ -30,7 +30,12 @@ export class UnipaSession {
   constructor(
     private readonly signal?: AbortSignal,
     private readonly transport: Transport = (input, init) => fetch(input, init),
+    private readonly allowedPostPaths?: ReadonlySet<string>,
   ) {}
+
+  get remainingRequests() {
+    return 30 - this.requests;
+  }
 
   async request(
     path: string,
@@ -40,6 +45,12 @@ export class UnipaSession {
     let url = unipaUrl(path);
     let body = fields?.toString();
     for (let redirects = 0; redirects <= 5; redirects++) {
+      if (
+        body !== undefined &&
+        this.allowedPostPaths &&
+        !this.allowedPostPaths.has(new URL(url).pathname)
+      )
+        throw new UnipaError("FORMAT_CHANGED");
       if (
         ++this.requests > 30 ||
         Date.now() - this.startedAt > 120_000 ||
@@ -86,7 +97,15 @@ export class UnipaSession {
           const location = response.headers.get("Location");
           if (!location) throw new UnipaError("FORMAT_CHANGED");
           // Check BEFORE re-sending any form or Cookie. Never forward to another origin.
-          url = unipaUrl(location, url);
+          const next = unipaUrl(location, url);
+          if (
+            this.allowedPostPaths &&
+            body !== undefined &&
+            (response.status === 307 || response.status === 308) &&
+            next !== url
+          )
+            throw new UnipaError("FORMAT_CHANGED");
+          url = next;
           await response.body?.cancel();
           if ([301, 302, 303].includes(response.status)) body = undefined;
           continue;
