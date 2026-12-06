@@ -135,6 +135,47 @@ describe("UNIPA assignment list", () => {
       );
     },
   );
+  it.each([
+    ["24_s", "other_s", "course.switch-widget"],
+    [
+      '24_s" type="text/javascript"',
+      '24_s" src="/elsewhere" type="text/javascript"',
+      "course.switch-widget",
+    ],
+    [
+      "</script><button",
+      "</script><span></span><button",
+      "course.switch-button",
+    ],
+    [
+      'class="dispNone">非表示',
+      'class="dispNone" formaction="/elsewhere">非表示',
+      "course.switch-button",
+    ],
+    [
+      "confirmIfModified($(this).next());;",
+      "otherCommand();",
+      "course.switch-helper",
+    ],
+    ["g:false,onco:", "g:true,onco:", "course.switch-link"],
+  ])(
+    "rejects an unexpected course control before either POST (%s)",
+    async (from, to, check) => {
+      const f = flow(fixture(assignmentPage().replaceAll(from, to)));
+      await expect(
+        collectAssignments(credentials, undefined, f.transport),
+      ).rejects.toMatchObject({ code: "FORMAT_CHANGED", check });
+      expect(f.calls).toHaveLength(4);
+    },
+  );
+  it("also accepts adjacent course buttons when widget initialization has already run", async () => {
+    const f = flow(
+      fixture(assignmentPage().replace(/<script[^>]*>[\s\S]*?<\/script>/g, "")),
+    );
+    await expect(
+      collectAssignments(credentials, undefined, f.transport),
+    ).resolves.toMatchObject({ complete: true });
+  });
   it("reads subsequent pages using page events and global row indices", async () => {
     const page = assignmentPage(
       0,
