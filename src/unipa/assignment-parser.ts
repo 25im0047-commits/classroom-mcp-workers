@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { type HtmlDocument, text } from "./jsf";
 import { digest } from "./notices";
-import { UNIPA_PORTAL, UnipaError } from "./types";
+import { UNIPA_PORTAL, UnipaError, type AssignmentCheck } from "./types";
 
 export const tableId = "funcForm:gakKdiTstList";
-export function unexpected(): never {
-  throw new UnipaError("FORMAT_CHANGED");
+export function unexpected(check: AssignmentCheck): never {
+  throw new UnipaError("FORMAT_CHANGED", undefined, check);
 }
 const dateValue = z.union([
   z.iso.date(),
@@ -34,20 +34,20 @@ export const assignmentSnapshotSchema = z
 export type AssignmentSnapshot = z.infer<typeof assignmentSnapshotSchema>;
 export type Assignment = z.infer<typeof assignmentSchema>;
 
-function dateValueFromCell(value: string) {
+function dateValueFromCell(value: string, check: AssignmentCheck) {
   const m =
     /^(\d{4})\/(\d{2})\/(\d{2})(?:\([日月火水木金土]\))?(?:\s+(\d{2}):(\d{2}))?$/.exec(
       value,
     );
-  if (!m) return unexpected();
+  if (!m) return unexpected(check);
   const day = m[1] + "-" + m[2] + "-" + m[3];
   const result = m[4] ? day + "T" + m[4] + ":" + m[5] + ":00+09:00" : day;
-  if (!dateValue.safeParse(result).success) return unexpected();
+  if (!dateValue.safeParse(result).success) return unexpected(check);
   return result;
 }
 
 export function countOnScreen(doc: HtmlDocument) {
-  const table = doc.getElementById(tableId) ?? unexpected();
+  const table = doc.getElementById(tableId) ?? unexpected("list.table");
   const labels = new Set(
     Array.from(table.querySelectorAll(".ui-paginator-current"), text),
   );
@@ -64,8 +64,8 @@ export async function parseAssignmentRows(
   first: number,
   occurrences: Map<string, number>,
 ) {
-  const body = doc.getElementById(tableId + "_data") ?? unexpected();
-  const table = body.parentElement ?? unexpected();
+  const body = doc.getElementById(tableId + "_data") ?? unexpected("list.body");
+  const table = body.parentElement ?? unexpected("list.table");
   const headers = Array.from(table.querySelectorAll("thead th"), text);
   const indices = [
     "課題名",
@@ -76,33 +76,36 @@ export async function parseAssignmentRows(
     "提出日時",
   ].map((h) => {
     const index = headers.indexOf(h);
-    if (index < 0 || index !== headers.lastIndexOf(h)) return unexpected();
+    if (index < 0 || index !== headers.lastIndexOf(h))
+      return unexpected("list.header");
     return index;
   });
   const rows = Array.from(body.querySelectorAll(":scope > tr"));
   const assignments: Assignment[] = [];
   if (rows.length === 1 && text(rows[0]!) === "対象データがありません。")
     return { assignments, rowCount: 0, complete: first === 0 };
-  if (!rows.length || rows.length > 250) return unexpected();
+  if (!rows.length || rows.length > 250) return unexpected("list.rows");
   let complete = true;
   for (const [offset, row] of rows.entries()) {
     if (row.getAttribute("data-ri") !== String(first + offset))
-      return unexpected();
+      return unexpected("row.index");
     const cells = row.querySelectorAll(":scope > td");
-    if (cells.length !== headers.length) return unexpected();
+    if (cells.length !== headers.length) return unexpected("row.width");
     const [title, start, end, statusText, mark, stamp] = indices.map((i) =>
       text(cells[i]!),
     ) as [string, string, string, string, string, string];
     if (!title || title.length > 2000 || !statusText || statusText.length > 100)
-      return unexpected();
-    const windowStart = dateValueFromCell(start),
-      windowEnd = dateValueFromCell(end);
+      return unexpected("row.title-status");
+    const windowStart = dateValueFromCell(start, "row.start"),
+      windowEnd = dateValueFromCell(end, "row.end");
     if (
       windowEnd < windowStart &&
       !(windowEnd.length === 10 && windowStart.startsWith(windowEnd))
     )
-      return unexpected();
-    const submittedAt = stamp ? dateValueFromCell(stamp) : undefined;
+      return unexpected("row.window-order");
+    const submittedAt = stamp
+      ? dateValueFromCell(stamp, "row.submitted-at")
+      : undefined;
     // Registration status and attempt limit do not describe this student's submission.
     if (!((mark === "○" && !submittedAt) || (mark === "" && submittedAt))) {
       complete = false;

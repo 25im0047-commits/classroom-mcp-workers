@@ -90,6 +90,7 @@ describe("UNIPA assignment list", () => {
       paths.list,
       paths.list,
     ]);
+    expect(f.calls[2].fields.get("rx.sync.source")).toBe("funcForm:j_idt21");
     expect(f.calls[5].fields.get("rx-token")).toBe("synthetic-new");
     expect(f.calls[5].fields.get("javax.faces.ViewState")).toBe(
       "synthetic-updated-state",
@@ -104,6 +105,36 @@ describe("UNIPA assignment list", () => {
       /synthetic|非公開テスト名|FORBIDDEN/,
     );
   });
+  it.each([
+    [profileEntry.replace("日表示", "別表示"), "portal.day-tab"],
+    [
+      profileEntry.replace('href="#funcForm:day"', 'href="#missing"'),
+      "portal.day-panel",
+    ],
+    [
+      profileEntry.replace(
+        'id="funcForm:j_idt21" title="クラスプロファイルトップ画面を表示します。"',
+        'id="funcForm:j_idt21" title="private-example"',
+      ),
+      "portal.profile-link",
+    ],
+  ])(
+    "identifies the failed portal check without exposing page text or retrying",
+    async (portal, check) => {
+      const { env, values } = store();
+      const f = flow([loginHtml, portal]);
+      const service = new UnipaService(env, owner, undefined, f.transport);
+      for (const includeClosed of [true, false]) {
+        await expect(
+          service.listAssignments(includeClosed),
+        ).rejects.toMatchObject({ code: "FORMAT_CHANGED", check });
+      }
+      expect(f.calls).toHaveLength(2);
+      expect([...values.values()].join("")).not.toMatch(
+        /test-state|private-example|クラスプロファイル/,
+      );
+    },
+  );
   it("reads subsequent pages using page events and global row indices", async () => {
     const page = assignmentPage(
       0,

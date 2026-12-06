@@ -6,15 +6,19 @@ export const paths = {
 };
 export const state =
   '<input type="hidden" name="javax.faces.ViewState" value="test-state">';
-export function menuLink(path, id, content, title = "") {
-  return `<form id="funcForm" action="${path}">${state}<a id="${id}" title="${title}" onclick="syncTransition(this);;PrimeFaces.addSubmitParam('funcForm',{'${id}':'${id}'}).submit('funcForm');return false;">${content}</a></form>`;
+function commandLink(id, content, title = "") {
+  return `<a id="${id}" title="${title}" onclick="syncTransition(this);;PrimeFaces.addSubmitParam('funcForm',{'${id}':'${id}'}).submit('funcForm');return false;">${content}</a>`;
 }
-export const profileEntry = menuLink(
-  paths.portal,
-  "funcForm:j_idt21",
-  "",
-  "クラスプロファイルトップ画面を表示します。",
-);
+export function menuLink(path, id, content, title = "") {
+  return `<form id="funcForm" action="${path}">${state}${commandLink(id, content, title)}</form>`;
+}
+const profileTitle = "クラスプロファイルトップ画面を表示します。";
+// Both copies are present in the server response, even when only the day tab is visible.
+// Keep the hidden copy first so a first-match implementation fails the regression.
+export const profileEntry = `<form id="funcForm" action="${paths.portal}">${state}
+<ul><li role="tab"><a href="#funcForm:day">日表示</a></li><li role="tab"><a href="#funcForm:classes">履修授業</a></li></ul>
+<div id="funcForm:classes" role="tabpanel" aria-hidden="true" class="ui-helper-hidden">${commandLink("funcForm:j_idt22", "", profileTitle)}</div>
+<div id="funcForm:day" role="tabpanel" aria-hidden="false">${commandLink("funcForm:j_idt21", "", profileTitle)}</div></form>`;
 export const listEntry = menuLink(
   paths.profile,
   "funcForm:j_idt41:0:j_idt42",
